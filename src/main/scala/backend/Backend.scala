@@ -259,9 +259,8 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
   // sequencer that frees its age tag, by which the backend finds it. An issue queue of no entries passes it on in the
   // cycle it leaves the dispatch queue. The special sequencer's share is not traced.
   //
-  // The head of the dispatch queue records a stall when it, the cause, or the blocker changes, which a register of the
-  // last cycle's tells. The first stalled issue group gives the cause; the first of its sequencers that would take the
-  // head holds the blocker.
+  // The head of the dispatch queue records a stall in every cycle it stalls. The first stalled issue group gives the
+  // cause; the first of its sequencers that would take the head holds the blocker.
   val vuops = p(SaturnTraceVuops)
   vuops match {
     case Some(vuops) =>
@@ -298,8 +297,7 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
       }
       val held = holders.map(_._1).orR
       val blocker = PriorityMux(holders)
-      val now = Cat(stalled, vdq.io.deq.bits.vat, cause.asUInt, held, blocker)
-      when (stalled && now =/= RegNext(now, 0.U)) {
+      when (stalled) {
         val u = vuopWithTag(vdq.io.deq.bits.vat)
         when (held) {
           u.event("stall") { "cause" := cause; u.blocked(by = vuopWithTag(blocker)) }
