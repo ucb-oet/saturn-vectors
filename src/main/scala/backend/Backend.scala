@@ -6,6 +6,7 @@ import chisel3.experimental.dataview._
 import org.chipsalliance.cde.config._
 import freechips.rocketchip.tile._
 import freechips.rocketchip.util._
+import eventtrace.Collection
 import saturn.mem._
 import saturn.exu._
 import saturn.common._
@@ -262,11 +263,14 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
   // The head of the dispatch queue records a stall in every cycle it stalls. The first stalled issue group gives the
   // cause; the first of its sequencers that would take the head holds the blocker.
   val vuops = p(SaturnTraceVuops)
+  // The micro-op that holds an age tag: a store in Memory has given its tag back.
+  def holderOf(vat: UInt, vuops: Collection[SaturnTrace.Vuop]) =
+    vuops.where(u => u.vat === vat && u.stage =/= SaturnTrace.VuopStage.Memory).only
   vuops match {
     case Some(vuops) =>
       import eventtrace.EventTrace.syntax._
       import SaturnTrace.{VuopStage, VuopStallCause}
-      def vuopWithTag(vat: UInt) = vuops.where(_.vat === vat).only
+      def vuopWithTag(vat: UInt) = holderOf(vat, vuops)
 
       val mainSeqs: Seq[Sequencer[_]] = Seq(vls, vss) ++ flat_vxs
       val sequenced = mainSeqs.map(s => s.io.dis.fire && s.io.dis.bits.vat === vdq.io.deq.bits.vat).orR
@@ -552,24 +556,25 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
 
   // Clear the age tags
   var r_idx = 0
-  def clearVat(fire: Bool, tag: UInt) = {
+  def clearVat(fire: Bool, tag: UInt, store: Boolean = false) = {
     assert(r_idx < nRelease)
     io.vat_release(r_idx).valid := fire
     io.vat_release(r_idx).bits := tag
     r_idx += 1
-    // EventTrace: the micro-op ends with its age tag.
+    // EventTrace: the micro-op ends with its age tag, except a store, which the memory unit ends.
     vuops match {
       case Some(vuops) =>
         when (fire) {
-          val u = vuops.where(_.vat === tag).only
-          u.event("complete") { vuops.remove(u); u.complete() }
+          val u = holderOf(tag, vuops)
+          if (store) u.event("release") { u.stage := SaturnTrace.VuopStage.Memory }
+          else u.event("complete") { vuops.remove(u); u.complete() }
         }
       case None =>
     }
   }
 
   clearVat(vls.io.iss.fire && vls.io.iss.bits.tail, vls.io.iss.bits.vat)
-  clearVat(vss.io.iss.fire && vss.io.iss.bits.tail, vss.io.iss.bits.vat)
+  clearVat(vss.io.iss.fire && vss.io.iss.bits.tail, vss.io.iss.bits.vat, store = true)
   if (vParams.pipelinedVatClear) {
     flat_vxus.foreach(xu => clearVat(xu.io.completed.valid, xu.io.completed.bits))
   } else {

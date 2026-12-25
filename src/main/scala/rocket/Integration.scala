@@ -39,7 +39,7 @@ class SaturnRocketUnit(implicit p: Parameters) extends RocketVectorUnit()(p) wit
     val dis = Module(new VectorDispatcher)
     val vfu = Module(new SaturnRocketFrontend(tl_if.edge))
     val vu = Module(new VectorBackend()(p.alterPartial { case SaturnTraceVuops => Some(vuops) }))
-    val vmu = Module(new VectorMemUnit)
+    val vmu = Module(new VectorMemUnit()(p.alterPartial { case SaturnTraceVuops => Some(vuops) }))
 
     val hella_if = Module(new HellaCacheInterface)
     val scalar_arb = Module(new Arbiter(new ScalarWrite, 2))
@@ -135,6 +135,7 @@ class SaturnRocketUnit(implicit p: Parameters) extends RocketVectorUnit()(p) wit
             u.pc := dis.io.dis.bits.pc
             u.bits := dis.io.dis.bits.bits
             u.vat := dis.io.dis.bits.vat
+            u.debug_id := dis.io.dis.bits.debug_id
             u.vstart := dis.io.dis.bits.vstart
             u.vl := dis.io.dis.bits.vconfig.vl
             u.stage := VuopStage.Dispatch

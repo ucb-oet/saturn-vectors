@@ -6,6 +6,7 @@ import org.chipsalliance.cde.config._
 import freechips.rocketchip.rocket._
 import freechips.rocketchip.util._
 import freechips.rocketchip.tile._
+import eventtrace.EventTrace
 import saturn.common._
 
 class LSIQEntry(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
@@ -119,8 +120,14 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
 
   val sgas = sgSize.map { size => Module(new ScatterGatherAddrGen(size)) }
 
+  // EventTrace: the memory requests, by their tag, which is a load's entry in the load in-flight queue and a store's in
+  // the stores' reorder buffer, so each has its own map; see SaturnTrace.
+  val vuops = p(SaturnTraceVuops)
+  val loads = vuops.map(v => EventTrace.map(new SaturnTrace.MemoryRequest(v.head), entries = vParams.vlifqEntries))
+  val stores = vuops.map(v => EventTrace.map(new SaturnTrace.MemoryRequest(v.head), entries = vParams.vsifqEntries))
+
   val las = Module(new AddrGen)
-  val lifq = Module(new LoadOrderBuffer(vParams.vlifqEntries, vParams.vlrobEntries))
+  val lifq = Module(new LoadOrderBuffer(vParams.vlifqEntries, vParams.vlrobEntries, loads))
   val lcu = Module(new Compactor(mLenB, mLenB, UInt(8.W), true))
   val lss = Module(new LoadSegmenter)
 
@@ -287,6 +294,20 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
   las.io.out.ready := lifq.io.reserve.valid
   lifq.io.entry := las.io.out.bits
 
+  // EventTrace: a load request is created when it is first sent. A masked entry of the queue sends none.
+  for (vuops <- vuops; loads <- loads) {
+    when (las.io.req.fire) {
+      val vuop = vuops.where(_.debug_id === liq(liq_las_ptr).op.debug_id).only
+      EventTrace.create(new SaturnTrace.MemoryRequest(vuop), event = "send") { r =>
+        r.vuop := vuop
+        r.store := false.B
+        r.addr := las.io.req.bits.addr
+        r.stage := SaturnTrace.RequestStage.Memory
+        loads.add(lifq.io.reserve.bits, r)
+      }
+    }
+  }
+
   lifq.io.push.valid := io.dmem.load_resp.valid
   lifq.io.push.bits.data := io.dmem.load_resp.bits.data
   lifq.io.push.bits.tag := io.dmem.load_resp.bits.tag
@@ -367,7 +388,21 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
   store_req.valid := store_req_q.io.deq.valid && !store_req_q.io.deq.bits.sifq.masked && scu.io.pop.ready && sifq.io.enq.ready
   store_req_q.io.deq.ready := sifq.io.enq.ready && scu.io.pop.ready && (store_req_q.io.deq.bits.sifq.masked || store_req.ready)
 
-  val store_rob = Module(new ReorderBuffer(Bool(), vParams.vsifqEntries))
+  // EventTrace: a store request is created when it is sent with its data. A masked entry of the queue sends none.
+  for (vuops <- vuops; stores <- stores) {
+    when (store_req.fire) {
+      val vuop = vuops.where(_.debug_id === siq(store_req_q.io.deq.bits.sifq.lsiq_id).op.debug_id).only
+      EventTrace.create(new SaturnTrace.MemoryRequest(vuop), event = "send") { r =>
+        r.vuop := vuop
+        r.store := true.B
+        r.addr := store_req.bits.addr
+        r.stage := SaturnTrace.RequestStage.Memory
+        stores.add(store_req.bits.tag, r)
+      }
+    }
+  }
+
+  val store_rob = Module(new ReorderBuffer(Bool(), vParams.vsifqEntries, stores))
   sas.io.tag <> store_rob.io.reserve
   store_rob.io.reserve.ready := sas.io.req.fire
 
@@ -407,6 +442,14 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
 
   sgas.foreach { sgas =>
     when (maskindex_scatter && sgas.io.valid && sgas.io.done) { siq_deq_fire := true.B }
+  }
+
+  // EventTrace: a store micro-op ends with its store queue entry, once memory has acknowledged all of its requests.
+  vuops.foreach { vuops =>
+    when (siq_deq_fire) {
+      val u = vuops.where(_.debug_id === siq(siq_deq_ptr).op.debug_id).only
+      u.event("complete") { vuops.remove(u); u.complete() }
+    }
   }
 
   if (vParams.latencyInject) {
