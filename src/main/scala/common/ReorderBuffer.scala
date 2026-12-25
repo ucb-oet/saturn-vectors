@@ -14,7 +14,7 @@ import eventtrace.MapCollection
 class ReorderBuffer[T <: Data](
   gen:            => T,
   val entries:        Int,
-  stores: Option[MapCollection[SaturnTrace.StoreRequest]] = None)(implicit val p: Parameters) extends Module {
+  stores: Option[MapCollection[SaturnTrace.MemoryRequest]] = None)(implicit val p: Parameters) extends Module {
   require(entries > -1, "Queue must have non-negative number of entries")
   require(entries != 0, "Use companion object Queue.apply for zero entries")
 
@@ -52,7 +52,7 @@ class ReorderBuffer[T <: Data](
     stores.foreach { stores =>
       when (!(io.deq.ready && deq_ptr.value === io.push.bits.tag)) {
         val r = stores(io.push.bits.tag)
-        r.event("hold") { r.stage := SaturnTrace.StoreStage.Reorder }
+        r.event("hold") { r.stage := SaturnTrace.RequestStage.Reorder }
       }
     }
   }

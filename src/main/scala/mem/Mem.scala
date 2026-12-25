@@ -120,11 +120,11 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
 
   val sgas = sgSize.map { size => Module(new ScatterGatherAddrGen(size)) }
 
-  // EventTrace: the load and store requests, by their tag, which is their entry in the load in-flight queue or in the
-  // stores' reorder buffer; see SaturnTrace.
+  // EventTrace: the memory requests, by their tag, which is a load's entry in the load in-flight queue and a store's in
+  // the stores' reorder buffer, so each has its own map; see SaturnTrace.
   val vuops = p(SaturnTraceVuops)
-  val loads = vuops.map(v => EventTrace.map(new SaturnTrace.LoadRequest(v.head), entries = vParams.vlifqEntries))
-  val stores = vuops.map(v => EventTrace.map(new SaturnTrace.StoreRequest(v.head), entries = vParams.vsifqEntries))
+  val loads = vuops.map(v => EventTrace.map(new SaturnTrace.MemoryRequest(v.head), entries = vParams.vlifqEntries))
+  val stores = vuops.map(v => EventTrace.map(new SaturnTrace.MemoryRequest(v.head), entries = vParams.vsifqEntries))
 
   val las = Module(new AddrGen)
   val lifq = Module(new LoadOrderBuffer(vParams.vlifqEntries, vParams.vlrobEntries, loads))
@@ -298,10 +298,11 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
   for (vuops <- vuops; loads <- loads) {
     when (las.io.req.fire) {
       val vuop = vuops.where(_.debug_id === liq(liq_las_ptr).op.debug_id).only
-      EventTrace.create(new SaturnTrace.LoadRequest(vuop), event = "send") { r =>
+      EventTrace.create(new SaturnTrace.MemoryRequest(vuop), event = "send") { r =>
         r.vuop := vuop
+        r.store := false.B
         r.addr := las.io.req.bits.addr
-        r.stage := SaturnTrace.LoadStage.Memory
+        r.stage := SaturnTrace.RequestStage.Memory
         loads.add(lifq.io.reserve.bits, r)
       }
     }
@@ -391,10 +392,11 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
   for (vuops <- vuops; stores <- stores) {
     when (store_req.fire) {
       val vuop = vuops.where(_.debug_id === siq(store_req_q.io.deq.bits.sifq.lsiq_id).op.debug_id).only
-      EventTrace.create(new SaturnTrace.StoreRequest(vuop), event = "send") { r =>
+      EventTrace.create(new SaturnTrace.MemoryRequest(vuop), event = "send") { r =>
         r.vuop := vuop
+        r.store := true.B
         r.addr := store_req.bits.addr
-        r.stage := SaturnTrace.StoreStage.Memory
+        r.stage := SaturnTrace.RequestStage.Memory
         stores.add(store_req.bits.tag, r)
       }
     }

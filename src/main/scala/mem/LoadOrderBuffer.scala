@@ -21,12 +21,12 @@ object AgePriorityEncoder
 }
 
 /** `loads` are the load requests EventTrace records, by their entry here, in configs that trace; see SaturnTrace. */
-class LoadOrderBuffer(nEntries: Int, nRobEntries: Int, loads: Option[MapCollection[SaturnTrace.LoadRequest]] = None)
+class LoadOrderBuffer(nEntries: Int, nRobEntries: Int, loads: Option[MapCollection[SaturnTrace.MemoryRequest]] = None)
   (implicit p: Parameters) extends CoreModule()(p) with HasVectorParams {
   require(nEntries > 0, "Queue must have non-negative number of entries")
   require(nRobEntries <= nEntries)
 
-  import SaturnTrace.LoadStage
+  import SaturnTrace.RequestStage
 
   val tagBits = log2Ceil(nEntries)
   val io = IO(new Bundle {
@@ -83,7 +83,7 @@ class LoadOrderBuffer(nEntries: Int, nRobEntries: Int, loads: Option[MapCollecti
       must_replay(io.push.bits.tag) := true.B
       loads.foreach { loads =>
         val r = loads(io.push.bits.tag)
-        r.event("drop") { r.stage := LoadStage.Resend }
+        r.event("drop") { r.stage := RequestStage.Resend }
       }
     } .otherwise {
       valids(io.push.bits.tag) := true.B
@@ -92,7 +92,7 @@ class LoadOrderBuffer(nEntries: Int, nRobEntries: Int, loads: Option[MapCollecti
       rob(rob_push_idx) := io.push.bits.data
       loads.foreach { loads =>
         val r = loads(io.push.bits.tag)
-        r.event("hold") { r.stage := LoadStage.Reorder }
+        r.event("hold") { r.stage := RequestStage.Reorder }
       }
     }
   }
@@ -125,7 +125,7 @@ class LoadOrderBuffer(nEntries: Int, nRobEntries: Int, loads: Option[MapCollecti
     must_replay(next_replay) := false.B
     loads.foreach { loads =>
       val r = loads(next_replay)
-      r.event("resend") { r.stage := LoadStage.Memory }
+      r.event("resend") { r.stage := RequestStage.Memory }
     }
   }
 
