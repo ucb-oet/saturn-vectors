@@ -5,6 +5,7 @@ import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import freechips.rocketchip.tile._
 import freechips.rocketchip.util._
+import eventtrace.MapCollection
 import saturn.common._
 
 object AgePriorityEncoder
@@ -19,9 +20,13 @@ object AgePriorityEncoder
   }
 }
 
-class LoadOrderBuffer(nEntries: Int, nRobEntries: Int)(implicit p: Parameters) extends CoreModule()(p) with HasVectorParams {
+/** `loads` are the load requests EventTrace records, by their entry here, in configs that trace; see SaturnTrace. */
+class LoadOrderBuffer(nEntries: Int, nRobEntries: Int, loads: Option[MapCollection[SaturnTrace.LoadRequest]] = None)
+  (implicit p: Parameters) extends CoreModule()(p) with HasVectorParams {
   require(nEntries > 0, "Queue must have non-negative number of entries")
   require(nRobEntries <= nEntries)
+
+  import SaturnTrace.LoadStage
 
   val tagBits = log2Ceil(nEntries)
   val io = IO(new Bundle {
@@ -76,11 +81,19 @@ class LoadOrderBuffer(nEntries: Int, nRobEntries: Int)(implicit p: Parameters) e
   when (io.push.valid && !(deq_ptr.value === io.push.bits.tag && io.deq.ready)) {
     when (rob_full) {
       must_replay(io.push.bits.tag) := true.B
+      loads.foreach { loads =>
+        val r = loads(io.push.bits.tag)
+        r.event("drop") { r.stage := LoadStage.Resend }
+      }
     } .otherwise {
       valids(io.push.bits.tag) := true.B
       rob_idxs(io.push.bits.tag) := rob_next
       rob_valids(rob_push_idx) := true.B
       rob(rob_push_idx) := io.push.bits.data
+      loads.foreach { loads =>
+        val r = loads(io.push.bits.tag)
+        r.event("hold") { r.stage := LoadStage.Reorder }
+      }
     }
   }
 
@@ -89,6 +102,12 @@ class LoadOrderBuffer(nEntries: Int, nRobEntries: Int)(implicit p: Parameters) e
     valids(deq_ptr.value) := false.B
     when (valids(deq_ptr.value) && !entries(deq_ptr.value).masked) {
       rob_valids(rob_deq_idx) := false.B
+    }
+    loads.foreach { loads =>
+      when (!io.deq.bits.masked) {
+        val r = loads(deq_ptr.value)
+        r.event("complete") { loads.remove(r); r.complete() }
+      }
     }
   }
 
@@ -104,6 +123,10 @@ class LoadOrderBuffer(nEntries: Int, nRobEntries: Int)(implicit p: Parameters) e
 
   when (io.replay.fire) {
     must_replay(next_replay) := false.B
+    loads.foreach { loads =>
+      val r = loads(next_replay)
+      r.event("resend") { r.stage := LoadStage.Memory }
+    }
   }
 
   when (io.reserve.fire =/= io.deq.fire) {

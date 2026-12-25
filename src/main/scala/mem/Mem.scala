@@ -6,6 +6,7 @@ import org.chipsalliance.cde.config._
 import freechips.rocketchip.rocket._
 import freechips.rocketchip.util._
 import freechips.rocketchip.tile._
+import eventtrace.EventTrace
 import saturn.common._
 
 class LSIQEntry(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
@@ -119,8 +120,12 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
 
   val sgas = sgSize.map { size => Module(new ScatterGatherAddrGen(size)) }
 
+  // EventTrace: the load requests, by their entry in the load in-flight queue, which is their tag; see SaturnTrace.
+  val vuops = p(SaturnTraceVuops)
+  val loads = vuops.map(v => EventTrace.map(new SaturnTrace.LoadRequest(v.head), entries = vParams.vlifqEntries))
+
   val las = Module(new AddrGen)
-  val lifq = Module(new LoadOrderBuffer(vParams.vlifqEntries, vParams.vlrobEntries))
+  val lifq = Module(new LoadOrderBuffer(vParams.vlifqEntries, vParams.vlrobEntries, loads))
   val lcu = Module(new Compactor(mLenB, mLenB, UInt(8.W), true))
   val lss = Module(new LoadSegmenter)
 
@@ -286,6 +291,21 @@ class VectorMemUnit(sgSize: Option[BigInt] = None)(implicit p: Parameters) exten
   las.io.tag <> lifq.io.reserve
   las.io.out.ready := lifq.io.reserve.valid
   lifq.io.entry := las.io.out.bits
+
+  // EventTrace: a load request is created when it is first sent. A masked entry of the queue sends none.
+  for (vuops <- vuops; loads <- loads) {
+    when (las.io.req.fire) {
+      // debug_id counts dispatches as the age tag does, so its low bits are the tag.
+      val vat = liq(liq_las_ptr).op.debug_id(vParams.vatSz - 1, 0)
+      val vuop = vuops.where(_.vat === vat).only
+      EventTrace.create(new SaturnTrace.LoadRequest(vuop), event = "send") { r =>
+        r.vuop := vuop
+        r.addr := las.io.req.bits.addr
+        r.stage := SaturnTrace.LoadStage.Memory
+        loads.add(lifq.io.reserve.bits, r)
+      }
+    }
+  }
 
   lifq.io.push.valid := io.dmem.load_resp.valid
   lifq.io.push.bits.data := io.dmem.load_resp.bits.data
