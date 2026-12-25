@@ -8,10 +8,13 @@ import freechips.rocketchip.util._
 import freechips.rocketchip.rocket._
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.rocket.Instructions._
+import eventtrace.MapCollection
 
+/** `stores` are the store requests EventTrace records, by their entry here, in configs that trace; see SaturnTrace. */
 class ReorderBuffer[T <: Data](
   gen:            => T,
-  val entries:        Int)(implicit val p: Parameters) extends Module {
+  val entries:        Int,
+  stores: Option[MapCollection[SaturnTrace.StoreRequest]] = None)(implicit val p: Parameters) extends Module {
   require(entries > -1, "Queue must have non-negative number of entries")
   require(entries != 0, "Use companion object Queue.apply for zero entries")
 
@@ -46,6 +49,12 @@ class ReorderBuffer[T <: Data](
     assert(!valids(io.push.bits.tag))
     valids(io.push.bits.tag) := !(io.deq.ready && deq_ptr.value === io.push.bits.tag)
     ram(io.push.bits.tag) := io.push.bits.data
+    stores.foreach { stores =>
+      when (!(io.deq.ready && deq_ptr.value === io.push.bits.tag)) {
+        val r = stores(io.push.bits.tag)
+        r.event("hold") { r.stage := SaturnTrace.StoreStage.Reorder }
+      }
+    }
   }
 
   io.deq.valid := !empty && (valids(deq_ptr.value) || (io.push.fire && io.push.bits.tag === deq_ptr.value))
@@ -54,6 +63,10 @@ class ReorderBuffer[T <: Data](
   when (io.deq.fire) {
     deq_ptr.inc()
     valids(deq_ptr.value) := false.B
+    stores.foreach { stores =>
+      val r = stores(deq_ptr.value)
+      r.event("complete") { stores.remove(r); r.complete() }
+    }
   }
 
   when (io.reserve.fire =/= io.deq.fire) {

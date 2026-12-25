@@ -135,6 +135,7 @@ class SaturnRocketUnit(implicit p: Parameters) extends RocketVectorUnit()(p) wit
             u.pc := dis.io.dis.bits.pc
             u.bits := dis.io.dis.bits.bits
             u.vat := dis.io.dis.bits.vat
+            u.debug_id := dis.io.dis.bits.debug_id
             u.vstart := dis.io.dis.bits.vstart
             u.vl := dis.io.dis.bits.vconfig.vl
             u.stage := VuopStage.Dispatch
